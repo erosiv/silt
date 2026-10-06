@@ -84,6 +84,12 @@ struct EXPORT_SHARED view {
     });
   }
 
+  //! The shape this view presents, i.e. its slice extent.
+  silt::shape shape() const {
+    const silt::slice::vec_t extent = this->slice().extent();
+    return silt::shape(extent[0], extent[1], extent[2], extent[3]);
+  }
+
   silt::host_t host() const {
     return select(this->type(), [self = this]<typename S>() {
       return self->as<S>().host();

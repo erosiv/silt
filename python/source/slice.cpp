@@ -31,6 +31,11 @@ void bind_slice(nb::module_& module) {
   slice.def_prop_ro("stride", &silt::slice::stride);
   slice.def_prop_ro("extent", &silt::slice::extent);
 
+  slice.def_prop_ro("is_affine", &silt::slice::is_affine);
+  slice.def_prop_ro("is_dense", &silt::slice::is_dense);
+  slice.def_prop_ro("base", &silt::slice::base);
+  slice.def_prop_ro("step", &silt::slice::step);
+
   slice.def("reset", &silt::slice::reset);
   slice.def("index", &silt::slice::index);
   slice.def("transform", &silt::slice::transform);

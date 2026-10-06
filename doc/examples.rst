@@ -98,6 +98,118 @@ passes a bare slice object, not a tuple.
 
   print(v.slice.offset, v.slice.stride, v.slice.extent)
 
+Every operation takes a tensor or a view on either side, so a dense tensor
+and a strided view can be combined without materializing either one.
+
+.. code::
+  python
+
+  t = silt.zeros((8, 8, 3))
+  other = silt.ones((8, 8))
+
+  silt.set_(t[:, :, 0], other)       # view  <- tensor
+  silt.set_(other, t[:, :, 1])       # tensor <- view
+  silt.add_(t[:, :, 2], other)       # arithmetic too, not just set_
+  silt.set_(t[:, :, 2], 0.5)         # and scalars, as before
+
+A view does not own its memory, so to get a standalone tensor out of one,
+ask for a packed copy. ``view.copy_to()`` always allocates, like
+``tensor.copy_to()``, and the result's shape is the view's extent.
+
+.. code::
+  python
+
+  s = silt.zeros((8, 8, 3))
+
+  dense = s[:, :, 1].copy_to()       # a new (8, 8) tensor
+  dense = s[:, :, 1].copy_to(silt.cpu)   # ... optionally on another host
+
+  print(s[:, :, 1].shape)            # silt.shape(8, 8), the extent
+  print(s[:, :, 1].slice.shape)      # silt.shape(8, 8, 3), the buffer
+
+This is also how to reach the operations that cannot read a strided view at
+all -- ``sort``/``argsort`` hand raw pointers to ``std::sort`` and
+``thrust::sort``, so a slice has to be packed first:
+
+.. code::
+  python
+
+  silt.sort(s[:, :, 1].copy_to())
+
+Channel Stacking
+------------------
+
+A stack is an ordinary tensor with a trailing channel dimension. silt's
+shape is row-major, so the last dimension varies fastest and a cell's
+channels are adjacent in memory -- interleaved, not planar. That is the
+reason to build one: a Lagrangian transport step that scatters into a cell
+touches all of its channels in a single access, rather than reaching into N
+buffers megabytes apart.
+
+Note the channel dimension is always *last*, unlike ``numpy.stack``, which
+prepends by default.
+
+.. code::
+  python
+
+  water = silt.zeros((512, 512))
+  sediment = silt.zeros((512, 512))
+  color = [silt.zeros((512, 512)) for _ in range(3)]
+
+  s = silt.stack([water, sediment, *color])   # -> (512, 512, 5)
+
+  silt.channel(s, 0)                          # a view of channel 0
+  silt.channel(s, -1)                         # negative indices count back
+
+  water, sediment, r, g, b = silt.unstack(s)  # back to five tensors
+
+For a simulation loop, allocate the stack once and refill it, which keeps
+the steady state allocation-free. ``stack(out=)`` reuses a stack, and
+``unstack(out=)`` fills tensors that already exist:
+
+.. code::
+  python
+
+  channels = [water, sediment, *color]
+  s = silt.stack(channels)                    # allocate once
+
+  for step in range(steps):
+      silt.stack(channels, out=s)             # pack, no allocation
+      my_transport_library.advect(s)           # one solve for all 5 channels
+      silt.unstack(s, out=channels)           # unpack, no allocation
+
+The same shape serves material textures, where the channels are unrelated
+quantities that a renderer wants in one buffer:
+
+.. code::
+  python
+
+  tex = silt.stack([wetness, roughness, albedo, ao])   # -> (W, H, 4)
+
+  silt.set_(silt.channel(tex, 0), 0.0)        # rewrite one channel in place
+  silt.multiply_(silt.channel(tex, 1), 0.5)   # without touching the others
+
+Neither direction needs a dedicated kernel. ``silt.channel`` hands back a
+view whose index map is affine -- ``base + n * step``, with ``step`` the
+channel count -- so the copy runs on the strided kernel tier at one
+multiply-add per element. ``silt.slice`` reports which tier applies:
+
+.. code::
+  python
+
+  s = silt.zeros((512, 512, 5))
+
+  s.all().slice.is_dense               # True  -- the whole tensor
+  silt.channel(s, 2).slice.is_affine   # True
+  silt.channel(s, 2).slice.base        # 2
+  silt.channel(s, 2).slice.step        # 5
+  s[:, :, 1:3].slice.is_affine         # False -- a multi-channel sub-block
+
+Stacking is bit-exact in both directions: it is a pure strided copy, with no
+atomics and no reductions, so packing channels together cannot change a
+value relative to running them separately. See :doc:`design` for why the
+layout is interleaved and how the tiers are selected.
+
 Reductions
 ------------
 

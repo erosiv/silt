@@ -56,6 +56,17 @@ struct slice {
     return silt::shape::count_elem(this->_extent);
   }
 
+  // Cached Affine Map
+
+  GPU_ENABLE inline bool is_affine() const { return this->_step >= 0; } //!< True if transform() is base() + n * step()
+  GPU_ENABLE inline int64_t base() const { return this->_base; }        //!< Affine origin, i.e. transform(0)
+  GPU_ENABLE inline int64_t step() const { return this->_step; }        //!< Affine step, or -1 if not affine
+
+  //! True if transform() is the identity.
+  GPU_ENABLE inline bool is_dense() const {
+    return this->_base == 0 && this->_step == 1;
+  }
+
   //
   // Slice Manipulation
   //
@@ -98,12 +109,14 @@ struct slice {
     this->_offset[dim] = offset;
     this->_stride[dim] = stride;
     this->_extent[dim] = extent;
+    this->_affine();
   }
 
   GPU_ENABLE void reset() {
     this->_offset = {0, 0, 0, 0};
     this->_stride = {1, 1, 1, 1};
     this->_extent = this->_shape.ext();
+    this->_affine();
   }
 
   //
@@ -111,6 +124,8 @@ struct slice {
   //
 
   GPU_ENABLE int64_t transform(const int64_t index) const {
+    if (this->_step >= 0)
+      return this->_base + index * this->_step;
     vec_t value = this->_unflatten(index);
     return this->_shape.flatten(this->offset() + this->stride() * value);
   }
@@ -127,10 +142,47 @@ private:
     return value;
   }
 
+  //! Recompute the cached (base, step) pair, or set step = -1 if not affine.
+  GPU_ENABLE void _affine() {
+
+    this->_base = this->_shape.flatten(this->_offset);
+
+    int64_t phys = 1;
+    int64_t logi = 1;
+    int64_t step = 1;
+    bool found = false;
+
+    for (int d = this->dim() - 1; d >= 0; --d) {
+
+      if (this->_extent[d] > 1) {
+        const int64_t scaled = (int64_t)this->_stride[d] * phys;
+        if (scaled % logi != 0) {
+          this->_step = -1;
+          return;
+        }
+        const int64_t candidate = scaled / logi;
+        if (!found) {
+          step = candidate;
+          found = true;
+        } else if (candidate != step) {
+          this->_step = -1;
+          return;
+        }
+      }
+
+      phys *= this->_shape.ext()[d];
+      logi *= this->_extent[d];
+    }
+
+    this->_step = step;
+  }
+
   silt::shape _shape; //!< Underlying Shape
   vec_t _offset;      //!< Per-Dimension Offset
   vec_t _stride;      //!< Per-Dimension Stride
   vec_t _extent;      //!< Per-Dimension Extent
+  int64_t _base = 0;  //!< Cached Affine Origin
+  int64_t _step = -1; //!< Cached Affine Step, -1 if Not Affine
 };
 
 } // end of namespace silt

@@ -112,6 +112,90 @@ def rand(shape: _ext.shape | Sequence[_b.int], seed_value: _b.int = 0) -> _ext.t
     return t
 
 
+# A stack is a tensor with a trailing channel dimension, interleaved per cell.
+
+
+def channel(t: _ext.tensor, k: _b.int) -> _ext.view:
+    """A view of channel `k`: index `k` along the last dimension, taking
+    every earlier dimension whole. Writes through to `t`, and reports its
+    shape with the channel dimension dropped.
+    """
+    ndim = t.ndim
+    if ndim < 2:
+        raise ValueError(f"channel() needs a tensor of 2 or more dimensions, got {ndim}")
+    count = t.shape[ndim - 1]
+    if not -count <= k < count:
+        raise IndexError(f"channel {k} is out of range for {count} channels")
+    # `_b.slice` is the builtin; the bare name `slice` here is silt.slice.
+    return t[(_b.slice(None),) * (ndim - 1) + (k,)]
+
+
+def stack(tensors, out: _ext.tensor | None = None) -> _ext.tensor:
+    """Pack tensors of matching shape, dtype and host into one interleaved
+    tensor with a trailing channel dimension, so channel `k` of the result
+    holds ``tensors[k]``. Pass `out` to refill an existing stack instead of
+    allocating a new one.
+    """
+    items = list(tensors)
+    if len(items) < 2:
+        raise ValueError(
+            "stack() needs 2 or more tensors; silt.shape cannot represent a "
+            "trailing singleton dimension"
+        )
+
+    first = items[0]
+    for i, t in enumerate(items[1:], start=1):
+        if t.shape != first.shape:
+            raise ValueError(f"tensors[{i}] has shape {t.shape}, expected {first.shape}")
+        if t.dtype != first.dtype:
+            raise ValueError(f"tensors[{i}] has dtype {t.dtype}, expected {first.dtype}")
+        if t.host != first.host:
+            raise ValueError(f"tensors[{i}] is on {t.host}, expected {first.host}")
+
+    dims = [first.shape[d] for d in range(first.ndim)] + [len(items)]
+    if len(dims) > 4:
+        raise ValueError(
+            f"stack() of {len(items)} tensors with {first.ndim} dimensions needs "
+            f"{len(dims)}; silt tensors have at most 4"
+        )
+
+    if out is None:
+        out = empty(dims, first.dtype, first.host)
+    else:
+        want = _shape(dims)
+        if out.shape != want:
+            raise ValueError(f"out has shape {out.shape}, expected {want}")
+        if out.dtype != first.dtype:
+            raise ValueError(f"out has dtype {out.dtype}, expected {first.dtype}")
+        if out.host != first.host:
+            raise ValueError(f"out is on {out.host}, expected {first.host}")
+
+    for k, t in enumerate(items):
+        set_(channel(out, k), t)
+    return out
+
+
+def unstack(src: _ext.tensor, out=None) -> list:
+    """Unpack a stack's trailing channel dimension into a list of new
+    tensors, one per channel. Pass `out` -- a sequence of existing tensors,
+    one per channel -- to fill and return those in place instead.
+    """
+    ndim = src.ndim
+    if ndim < 2:
+        raise ValueError(f"unstack() needs a tensor of 2 or more dimensions, got {ndim}")
+    count = src.shape[ndim - 1]
+
+    if out is None:
+        return [channel(src, k).copy_to() for k in range(count)]
+
+    items = list(out)
+    if len(items) != count:
+        raise ValueError(f"out holds {len(items)} tensors, expected {count}")
+    for k, t in enumerate(items):
+        set_(t, channel(src, k))
+    return items
+
+
 # Out-of-place counterparts of the in-place `_`-suffixed ops the extension
 # binds (torch convention: `add_` mutates, `add` returns a new tensor).
 # Implemented here rather than in C++ because "out-of-place" is just
@@ -204,6 +288,7 @@ __all__ = list(dict.fromkeys(
     + [
         "__version__",
         "zeros", "ones", "full", "empty", "like", "arange", "linspace", "rand",
+        "channel", "stack", "unstack",
         "add", "multiply", "divide", "mix", "sort", "histogram", "clamp", "minimum", "maximum",
     ]
 ))

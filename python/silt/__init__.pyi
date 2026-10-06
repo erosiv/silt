@@ -152,6 +152,28 @@ def rand(shape: _ext.shape | Sequence[_b.int], seed_value: _b.int = 0) -> _ext.t
     ``silt.tensor(silt.rng, shape, silt.gpu)``.
     """
 
+def channel(t: _ext.tensor, k: _b.int) -> _ext.view:
+    """
+    A view of channel `k`: index `k` along the last dimension, taking
+    every earlier dimension whole. Writes through to `t`, and reports its
+    shape with the channel dimension dropped.
+    """
+
+def stack(tensors, out: _ext.tensor | None = None) -> _ext.tensor:
+    """
+    Pack tensors of matching shape, dtype and host into one interleaved
+    tensor with a trailing channel dimension, so channel `k` of the result
+    holds ``tensors[k]``. Pass `out` to refill an existing stack instead of
+    allocating a new one.
+    """
+
+def unstack(src: _ext.tensor, out=None) -> list:
+    """
+    Unpack a stack's trailing channel dimension into a list of new
+    tensors, one per channel. Pass `out` -- a sequence of existing tensors,
+    one per channel -- to fill and return those in place instead.
+    """
+
 def add(lhs: _ext.tensor, rhs: _ext.tensor | float) -> _ext.tensor:
     """Out-of-place add: a copy of `lhs` plus `rhs` (tensor or scalar)."""
 
@@ -180,4 +202,4 @@ def minimum(lhs: _ext.tensor, rhs: _ext.tensor | float) -> _ext.tensor:
 def maximum(lhs: _ext.tensor, rhs: _ext.tensor | float) -> _ext.tensor:
     """Out-of-place elementwise maximum of a copy of `lhs` and `rhs`."""
 
-__all__: list = ['add_', 'argmax', 'argmin', 'argsort', 'cast', 'clamp_', 'cpu', 'device_memory_info', 'divide_', 'dtype', 'float32', 'float64', 'gather', 'gpu', 'histogram', 'host', 'index_box', 'index_complement', 'index_difference', 'index_greater', 'index_intersection', 'index_lesser', 'index_match', 'index_polygon', 'index_radius', 'index_range', 'index_slice', 'index_sort_unique', 'index_symmetric_difference', 'index_union', 'indexed_add_', 'indexed_argmax', 'indexed_argmin', 'indexed_divide_', 'indexed_max', 'indexed_mean', 'indexed_min', 'indexed_mix_', 'indexed_multiply_', 'indexed_set', 'indexed_sum', 'int', 'int64', 'max', 'maximum_', 'mean', 'memory_reset_peak', 'memory_stats', 'memory_usage', 'min', 'minimum_', 'mix_', 'multiply_', 'rng', 'sample_normal', 'sample_uniform', 'scatter_', 'seed', 'set_', 'shape', 'slice', 'sort_', 'std', 'sum', 'synchronize', 'tensor', 'var', 'view', '__version__', 'zeros', 'ones', 'full', 'empty', 'like', 'arange', 'linspace', 'rand', 'add', 'multiply', 'divide', 'mix', 'sort', 'clamp', 'minimum', 'maximum']
+__all__: list = ['add_', 'argmax', 'argmin', 'argsort', 'cast', 'clamp_', 'cpu', 'device_memory_info', 'divide_', 'dtype', 'float32', 'float64', 'gather', 'gpu', 'histogram', 'host', 'index_box', 'index_complement', 'index_difference', 'index_greater', 'index_intersection', 'index_lesser', 'index_match', 'index_polygon', 'index_radius', 'index_range', 'index_slice', 'index_sort_unique', 'index_symmetric_difference', 'index_union', 'indexed_add_', 'indexed_argmax', 'indexed_argmin', 'indexed_divide_', 'indexed_max', 'indexed_mean', 'indexed_min', 'indexed_mix_', 'indexed_multiply_', 'indexed_set', 'indexed_sum', 'int', 'int64', 'max', 'maximum_', 'mean', 'memory_reset_peak', 'memory_stats', 'memory_usage', 'min', 'minimum_', 'mix_', 'multiply_', 'rng', 'sample_normal', 'sample_uniform', 'scatter_', 'seed', 'set_', 'shape', 'slice', 'sort_', 'std', 'sum', 'synchronize', 'tensor', 'var', 'view', '__version__', 'zeros', 'ones', 'full', 'empty', 'like', 'arange', 'linspace', 'rand', 'channel', 'stack', 'unstack', 'add', 'multiply', 'divide', 'mix', 'sort', 'clamp', 'minimum', 'maximum']

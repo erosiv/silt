@@ -5,6 +5,7 @@ namespace nb = nanobind;
 
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/variant.h>
 
 #include <silt/core/memory.hpp>
 #include <silt/core/types.hpp>
@@ -17,18 +18,45 @@ namespace nb = nanobind;
 #include "util.hpp"
 
 #include <iostream>
+#include <variant>
 
 #include "glm.hpp"
 
-template<typename T>
-void assert_match(const T& lhs, const T& rhs) {
-  if (lhs.type() != rhs.type())
-    throw silt::error::mismatch_type(lhs.type(), rhs.type());
-  if (lhs.elem() != rhs.elem())
-    throw silt::error::mismatch_size(lhs.elem(), rhs.elem());
-  if (lhs.host() != rhs.host())
-    throw silt::error::mismatch_host(lhs.host(), rhs.host());
+namespace {
+
+//! Either operand kind an elementwise operation accepts.
+using operand = std::variant<silt::tensor, silt::view>;
+
+silt::dtype type_of(const operand& o) {
+  return std::visit([](const auto& x) { return x.type(); }, o);
 }
+
+silt::host_t host_of(const operand& o) {
+  return std::visit([](const auto& x) { return x.host(); }, o);
+}
+
+size_t elem_of(const operand& o) {
+  return std::visit([](const auto& x) { return x.elem(); }, o);
+}
+
+//! Normalize either operand kind to a strict-typed view_t<S>.
+template<typename S>
+silt::view_t<S> view_of(const operand& o) {
+  if (const silt::view* view = std::get_if<silt::view>(&o))
+    return view->as<S>();
+  return std::get<silt::tensor>(o).as<S>().all();
+}
+
+void assert_match(const operand& lhs, const operand& rhs) {
+  if (type_of(lhs) != type_of(rhs))
+    throw silt::error::mismatch_type(type_of(lhs), type_of(rhs));
+  if (elem_of(lhs) != elem_of(rhs))
+    throw silt::error::mismatch_size(elem_of(lhs), elem_of(rhs));
+  if (host_of(lhs) != host_of(rhs))
+    throw silt::error::mismatch_host(host_of(lhs), host_of(rhs));
+}
+
+} // namespace
 
 void bind_op(nb::module_& module) {
 
@@ -39,76 +67,55 @@ void bind_op(nb::module_& module) {
 
   //
   // Binary Operations:
-  //  Note that for nanobind, specificity wins in the function parameters.
+  //  Note that these must be registered before the scalar forms below.
   //
 
-  module.def("set_", [](silt::tensor& lhs, const silt::tensor& rhs) {
+  module.def("set_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::set<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::set<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
-  module.def("set_", [](silt::view& lhs, const silt::view& rhs) {
+  module.def("add_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::set<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::add<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
-  module.def("add_", [](silt::tensor& lhs, const silt::tensor& rhs) {
+  module.def("multiply_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::add<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::multiply<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
-  module.def("add_", [](silt::view& lhs, const silt::view& rhs) {
+  module.def("divide_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::add<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::divide<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
-  module.def("multiply_", [](silt::tensor& lhs, const silt::tensor& rhs) {
+  module.def("mix_", [](const operand& lhs, const operand& rhs, const float w) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::multiply<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs, w]<silt::primitive S>() {
+      silt::mix<S>(view_of<S>(lhs), view_of<S>(rhs), w);
     });
   });
 
-  module.def("multiply_", [](silt::view& lhs, const silt::view& rhs) {
+  module.def("minimum_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::multiply<S>(lhs.as<S>(), rhs.as<S>());
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::minimum<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
-  module.def("divide_", [](silt::tensor& lhs, const silt::tensor& rhs) {
+  module.def("maximum_", [](const operand& lhs, const operand& rhs) {
     assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::divide<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("divide_", [](silt::view& lhs, const silt::view& rhs) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::divide<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("mix_", [](silt::tensor& lhs, const silt::tensor& rhs, const float w) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs, w]<silt::primitive S>() {
-      silt::mix<S>(lhs.as<S>(), rhs.as<S>(), w);
-    });
-  });
-
-  module.def("mix_", [](silt::view& lhs, const silt::view& rhs, const float w) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs, w]<silt::primitive S>() {
-      silt::mix<S>(lhs.as<S>(), rhs.as<S>(), w);
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::maximum<S>(view_of<S>(lhs), view_of<S>(rhs));
     });
   });
 
@@ -116,115 +123,45 @@ void bind_op(nb::module_& module) {
   // Unary Operations
   //
 
-  module.def("set_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::set<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("set_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::set<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 
-  module.def("set_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::set<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("add_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::add<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 
-  module.def("add_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::add<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("multiply_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::multiply<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 
-  module.def("add_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::add<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("divide_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::divide<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 
-  module.def("multiply_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::multiply<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("clamp_", [](const operand& lhs, const float min, const float max) {
+    silt::select(type_of(lhs), [&lhs, min, max]<std::same_as<float> S>() -> void {
+      silt::clamp(view_of<S>(lhs), min, max);
     });
   });
 
-  module.def("multiply_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::multiply<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("minimum_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::minimum<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 
-  module.def("divide_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::divide<S>(lhs.as<S>(), nb::cast<S>(rhs));
-    });
-  });
-
-  module.def("divide_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::divide<S>(lhs.as<S>(), nb::cast<S>(rhs));
-    });
-  });
-
-  module.def("clamp_", [](silt::tensor& lhs, const float min, const float max) {
-    silt::select(lhs.type(), [&lhs, min, max]<std::same_as<float> S>() -> void {
-      silt::clamp(lhs.as<S>(), min, max);
-    });
-  });
-
-  module.def("clamp_", [](silt::view& lhs, const float min, const float max) {
-    silt::select(lhs.type(), [&lhs, min, max]<std::same_as<float> S>() -> void {
-      silt::clamp(lhs.as<S>(), min, max);
-    });
-  });
-
-  module.def("minimum_", [](silt::tensor& lhs, const silt::tensor& rhs) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::minimum<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("minimum_", [](silt::view& lhs, const silt::view& rhs) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::minimum<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("minimum_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::minimum<S>(lhs.as<S>(), nb::cast<S>(rhs));
-    });
-  });
-
-  module.def("minimum_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::minimum<S>(lhs.as<S>(), nb::cast<S>(rhs));
-    });
-  });
-
-  module.def("maximum_", [](silt::tensor& lhs, const silt::tensor& rhs) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::maximum<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("maximum_", [](silt::view& lhs, const silt::view& rhs) {
-    assert_match(lhs, rhs);
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::maximum<S>(lhs.as<S>(), rhs.as<S>());
-    });
-  });
-
-  module.def("maximum_", [](silt::tensor& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::maximum<S>(lhs.as<S>(), nb::cast<S>(rhs));
-    });
-  });
-
-  module.def("maximum_", [](silt::view& lhs, const nb::object rhs) {
-    silt::select(lhs.type(), [&lhs, &rhs]<silt::primitive S>() {
-      silt::maximum<S>(lhs.as<S>(), nb::cast<S>(rhs));
+  module.def("maximum_", [](const operand& lhs, const nb::object rhs) {
+    silt::select(type_of(lhs), [&lhs, &rhs]<silt::primitive S>() {
+      silt::maximum<S>(view_of<S>(lhs), nb::cast<S>(rhs));
     });
   });
 

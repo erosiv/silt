@@ -214,6 +214,90 @@ non-contiguous foreign memory as a *view* instead of a *tensor* would sidestep
 that problem, and is roughly the shape zero-copy interop would need to take,
 should it ever be implemented.
 
+Going the other way -- strided region to packed tensor -- is
+``silt::contiguous()``, bound in Python as ``view.copy_to()``. It is the one
+operation that crosses the divide, and it crosses it by allocating: the
+result is a genuine ``tensor_t<T>``, shaped from the view's *extent* rather
+than the underlying buffer's shape, with the data gathered into it. That it
+always allocates is the point. Nothing is handed back that claims to be
+dense without being dense, and the cost is visible at the call site rather
+than buried inside the operations that need it.
+
+Affine Slices and the Kernel Tiers
+-----------------------------------
+
+``slice::transform()`` is general: it unflattens the logical index into
+per-dimension coordinates, applies offset and stride, and reflattens through
+the underlying shape. That is several integer divisions and modulos per
+element, and until recently every ``view_t<T>`` element access paid for all
+of it.
+
+Almost none of them need to. Most slices that arise in practice -- a whole
+tensor, one channel of an interleaved stack, one plane of a planar stack, a
+contiguous or strided subrange -- address memory as a single affine map::
+
+  transform(n) == base + n * step
+
+``slice`` detects this and caches the pair. With ``P_d`` the physical stride
+of dimension ``d`` (the product of the shape extents below it) and ``Q_d``
+the logical one (the product of the *slice* extents below it), the transform
+is linear exactly when the carry between dimensions lines up -- that is,
+when every dimension that contributes at all (extent > 1) satisfies
+``stride_d * P_d == step * Q_d`` for one shared ``step``. A slice that fails
+the test caches ``step = -1``, which cannot collide with a real step because
+strides are validated positive and the dimension products are positive. The
+pair is recomputed by ``reset()`` and by ``index()``, so it cannot go stale.
+
+Three things then follow. ``transform()`` itself takes the affine path when
+it exists, so every view operation gets cheaper without any of them
+changing. ``is_dense()`` -- affine with ``base == 0`` and ``step == 1`` --
+identifies a view that is indistinguishable from a tensor. And
+``op::binop_inplace`` picks one of three kernels on the host, once per
+launch rather than once per element:
+
+1. **dense** -- both operands densely packed. Raw pointers, so the compiler
+   can prove the access is contiguous and emit vectorized loads and stores.
+2. **affine** -- both operands affine. One multiply-add per operand, still
+   on raw pointers.
+3. **generic** -- at least one operand is a slice that is not affine. The
+   full ``transform()`` per element, as before.
+
+Tier 2 subsumes tier 1 arithmetically; tier 1 exists only so that the common
+case keeps its vectorization. When both operands are statically
+``tensor_t<T>``, the tier-1 branch folds away at compile time and tiers 2
+and 3 are never instantiated.
+
+The point of locating the fast path in ``slice`` rather than in a bespoke
+kernel is that the operations do not need to know about it. Channel
+stacking, for instance, is not a kernel at all: it is ``set`` between a
+tensor and a strided view, and it runs on tier 2 because the view's slice
+happens to be affine. Any future operation over views inherits the same
+dispatch for free.
+
+Interleaved, Not Planar
+------------------------
+
+``silt.stack`` puts the channel dimension last, so a cell's channels are
+adjacent in memory. The other choice -- channel outermost, each channel a
+contiguous plane -- would make packing and unpacking a plain ``memcpy``
+(``step == 1``, so tier 1 above), which is strictly cheaper than the strided
+copy interleaving requires.
+
+Interleaving is chosen anyway, and the reason is the access pattern of the
+code that *consumes* the stack rather than the cost of building it. The
+transport models these stacks exist for are Lagrangian: a parcel carries
+several quantities and deposits them at a scattered location. Interleaved,
+that deposit is one scattered access touching a handful of adjacent bytes.
+Planar, it is N scattered accesses into buffers megabytes apart, each
+pulling its own cache line. The packing cost is paid once per step; the
+scattered access is paid once per parcel.
+
+The tradeoff inverts for a regular grid-stencil sweep, where each channel is
+read in order and planar gives N clean, independently coalesced streams. Both
+layouts are affine, so both are addressed efficiently -- the choice is about
+the consumer, and a planar stack is built with ordinary slicing if that is
+the better fit.
+
 Explicit Host Placement
 ------------------------
 
@@ -268,11 +352,16 @@ dereferences it), and the refcounting logic that mutates what it points to
 only ever runs on the host, in ordinary C++ constructors/destructors that
 are never instantiated for ``__device__``.
 
-This is also why the polymorphic, Python-facing ``silt::view`` holds a
-``std::shared_ptr<void>`` to keep its source tensor alive, while ``view_t<T>``
-does not: ``silt::view`` is a host-only type with no kernel-parameter
-obligations, so it can afford a real ``shared_ptr``, while ``view_t<T>`` --
-the type actually passed into kernels -- cannot.
+The same constraint explains the split in how a view keeps its source alive.
+``view_t<T>`` does not keep it alive at all -- it is the type passed into
+kernels, so it holds nothing but a slice, a host tag and a raw pointer. The
+polymorphic, Python-facing ``silt::view`` does, by holding a ``silt::tensor``
+member by value, which refcount-shares the underlying ``tensor_t<T>`` rather
+than deep-copying it. That it is a ``silt::tensor`` and not a
+``std::shared_ptr`` is for the DLL-boundary reason given above, the same one
+that keeps ``std::shared_ptr`` out of ``tensor`` itself; the kernel-parameter
+argument does not apply here, since ``silt::view`` is host-only and never
+crosses into device code.
 
 The ``detail`` Namespace Convention
 --------------------------------------

@@ -142,6 +142,11 @@ struct tensor_t: typedbase {
     );
   };
 
+  //! Non-owning dense view of the whole extent, keeping type and shape.
+  GPU_ENABLE view_t<T> all() const noexcept {
+    return view_t<T>(silt::slice(this->_shape), this->_host, this->_data);
+  }
+
   // Shape Manipulation
 
   void reshape(const int d0 = 1, const int d1 = 1, const int d2 = 1, const int d3 = 1) {

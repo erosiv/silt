@@ -38,6 +38,7 @@ unset(_silt_saved_policy_min)
 
 add_executable(silt_test_cpp
   test_tensor.cpp
+  test_slice.cpp
   test_gather_scatter.cpp
   test_indexed.cpp
   test_index_set.cpp

@@ -54,20 +54,112 @@ __host__ void uniop_inplace_cpu(T lhs, F func) {
   }
 }
 
-// Templated In-Place Binary Operations
+// Templated In-Place Binary Operations: three tiers, selected by binop_inplace.
+
+// Tier 1: Dense -- raw pointers, contiguous.
 
 template<typename T, typename F>
-__global__ void binop_inplace_gpu(T lhs, const T rhs, F func) {
+__global__ void binop_dense_gpu(T* lhs, const T* rhs, const int64_t elem, F func) {
+  const int64_t n = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < elem) {
+    lhs[n] = func(lhs[n], rhs[n]);
+  }
+}
+
+template<typename T, typename F>
+__host__ void binop_dense_cpu(T* lhs, const T* rhs, const int64_t elem, F func) {
+  for (int64_t n = 0; n < elem; ++n) {
+    lhs[n] = func(lhs[n], rhs[n]);
+  }
+}
+
+// Tier 2: Affine -- raw pointers, indexed as base + n * step.
+
+template<typename T, typename F>
+__global__ void binop_affine_gpu(
+    T* lhs,
+    const int64_t lhs_base,
+    const int64_t lhs_step,
+    const T* rhs,
+    const int64_t rhs_base,
+    const int64_t rhs_step,
+    const int64_t elem,
+    F func
+) {
+  const int64_t n = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+  if (n < elem) {
+    T& out = lhs[lhs_base + n * lhs_step];
+    out = func(out, rhs[rhs_base + n * rhs_step]);
+  }
+}
+
+template<typename T, typename F>
+__host__ void binop_affine_cpu(
+    T* lhs,
+    const int64_t lhs_base,
+    const int64_t lhs_step,
+    const T* rhs,
+    const int64_t rhs_base,
+    const int64_t rhs_step,
+    const int64_t elem,
+    F func
+) {
+  for (int64_t n = 0; n < elem; ++n) {
+    T& out = lhs[lhs_base + n * lhs_step];
+    out = func(out, rhs[rhs_base + n * rhs_step]);
+  }
+}
+
+// Tier 3: Generic -- full slice::transform per element.
+
+template<typename L, typename R, typename F>
+__global__ void binop_generic_gpu(L lhs, const R rhs, F func) {
   const size_t n = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
   if (n < lhs.elem()) {
     lhs[n] = func(lhs[n], rhs[n]);
   }
 }
 
-template<typename T, typename F>
-__host__ void binop_inplace_cpu(T lhs, const T rhs, F func) {
+template<typename L, typename R, typename F>
+__host__ void binop_generic_cpu(L lhs, const R rhs, F func) {
   for (size_t n = 0; n < lhs.elem(); ++n) {
     lhs[n] = func(lhs[n], rhs[n]);
+  }
+}
+
+//
+// Operand Density Traits
+//
+
+//! True for container types that are densely packed by construction.
+template<typename C>
+struct always_dense: std::false_type {};
+
+template<typename T>
+struct always_dense<tensor_t<T>>: std::true_type {};
+
+template<typename C>
+inline constexpr bool always_dense_v = always_dense<C>::value;
+
+template<typename C>
+inline bool is_dense(const C& container) {
+  if constexpr (always_dense_v<C>)
+    return true;
+  else
+    return container.slice().is_dense();
+}
+
+//! Report the operand's affine map, if it has one.
+template<typename C>
+inline bool is_affine(const C& container, int64_t& base, int64_t& step) {
+  if constexpr (always_dense_v<C>) {
+    base = 0;
+    step = 1;
+    return true;
+  } else {
+    base = container.slice().base();
+    step = container.slice().step();
+    return container.slice().is_affine();
   }
 }
 
@@ -234,8 +326,14 @@ void uniop_inplace(T lhs, F func) {
   }
 }
 
-template<typename T, typename F>
-void binop_inplace(T lhs, const T rhs, F func) {
+//! In-place elementwise binary operation over any tensor_t<T>/view_t<T> pairing.
+template<typename L, typename R, typename F>
+void binop_inplace(L lhs, const R rhs, F func) {
+
+  static_assert(
+      std::is_same_v<typename L::val_t, typename R::val_t>,
+      "binop_inplace: operands must share an element type"
+  );
 
   if (lhs.host() != rhs.host())
     throw silt::error::mismatch_host(lhs.host(), rhs.host());
@@ -243,13 +341,48 @@ void binop_inplace(T lhs, const T rhs, F func) {
   if (lhs.elem() != rhs.elem())
     throw silt::error::mismatch_size(lhs.elem(), rhs.elem());
 
-  if (lhs.host() == silt::host_t::CPU) {
-    detail::binop_inplace_cpu(lhs, rhs, func);
+  const int64_t elem = (int64_t)lhs.elem();
+
+  // An empty launch is an invalid configuration.
+  if (elem == 0)
+    return;
+
+  const bool gpu = (lhs.host() == silt::host_t::GPU);
+
+  if (detail::is_dense(lhs) && detail::is_dense(rhs)) {
+    if (gpu) {
+      detail::binop_dense_gpu<<<block(elem, 512), 512>>>(lhs.data(), rhs.data(), elem, func);
+      gpuErrchk(cudaGetLastError());
+    } else {
+      detail::binop_dense_cpu(lhs.data(), rhs.data(), elem, func);
+    }
+    return;
   }
 
-  else if (lhs.host() == silt::host_t::GPU) {
-    detail::binop_inplace_gpu<<<block(lhs.elem(), 512), 512>>>(lhs, rhs, func);
-    gpuErrchk(cudaGetLastError());
+  // Skipped entirely when both operands are statically dense.
+  if constexpr (!(detail::always_dense_v<L> && detail::always_dense_v<R>)) {
+
+    int64_t lhs_base, lhs_step, rhs_base, rhs_step;
+    if (detail::is_affine(lhs, lhs_base, lhs_step) && detail::is_affine(rhs, rhs_base, rhs_step)) {
+      if (gpu) {
+        detail::binop_affine_gpu<<<block(elem, 512), 512>>>(
+            lhs.data(), lhs_base, lhs_step, rhs.data(), rhs_base, rhs_step, elem, func
+        );
+        gpuErrchk(cudaGetLastError());
+      } else {
+        detail::binop_affine_cpu(
+            lhs.data(), lhs_base, lhs_step, rhs.data(), rhs_base, rhs_step, elem, func
+        );
+      }
+      return;
+    }
+
+    if (gpu) {
+      detail::binop_generic_gpu<<<block(elem, 512), 512>>>(lhs, rhs, func);
+      gpuErrchk(cudaGetLastError());
+    } else {
+      detail::binop_generic_cpu(lhs, rhs, func);
+    }
   }
 }
 

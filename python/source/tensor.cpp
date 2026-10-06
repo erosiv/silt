@@ -188,6 +188,13 @@ void bind_tensor(nb::module_& module) {
   tensor.def("__getitem__", silt::detail::getitem_impl);
   tensor.def("slice", silt::detail::getitem_impl);
 
+  // A view of the whole tensor, shape intact.
+  tensor.def("all", [](silt::tensor& tensor) {
+    return silt::select(tensor.type(), [&tensor]<typename S>() -> silt::view {
+      return silt::view(tensor.as<S>().all(), tensor);
+    });
+  });
+
   //
   // External Library Interop Interface
   //  Note: these conversions COPY the data. Each one allocates a fresh tensor and

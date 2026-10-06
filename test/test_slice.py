@@ -146,3 +146,114 @@ def test_integer_index_out_of_range_raises():
         _ = t[10,]
     with pytest.raises(IndexError):
         _ = t[-11,]
+
+
+#
+# The cached affine map
+#
+#  slice caches (base, step) whenever its index transform is linear in the
+#  flat index, which is what decides the kernel tier an operation on a view
+#  of it takes (see source/silt/core/operation.hpp). The exhaustive check
+#  that the cache never disagrees with the general transform lives in
+#  test/cpp/test_slice.cpp -- it sweeps ~100k slices, too many to drive
+#  through the bindings. These cover the behaviour a caller can see.
+
+
+def test_an_unsliced_view_is_dense():
+    t = silt.tensor(silt.float32, silt.shape(8, 8))
+    sl = t[:, :].slice
+    assert sl.is_affine
+    assert sl.is_dense
+    assert (sl.base, sl.step) == (0, 1)
+
+
+def test_a_contiguous_subrange_is_affine_but_not_dense():
+    """Offset alone keeps the map linear; it just no longer starts at 0."""
+    t = silt.tensor(silt.float32, silt.shape(10))
+    sl = t[2:6,].slice
+    assert sl.is_affine
+    assert not sl.is_dense
+    assert (sl.base, sl.step) == (2, 1)
+
+
+def test_a_strided_1d_slice_is_affine_with_that_stride():
+    t = silt.tensor(silt.float32, silt.shape(10))
+    sl = t[1:10:3,].slice
+    assert sl.is_affine
+    assert (sl.base, sl.step) == (1, 3)
+
+
+def test_a_trailing_index_is_affine_with_the_dimension_as_step():
+    """The stacking case: the last dimension indexed to one element, every
+    earlier dimension taken whole."""
+    t = silt.tensor(silt.float32, silt.shape(4, 4, 3))
+    sl = t[:, :, 1].slice
+    assert sl.is_affine
+    assert (sl.base, sl.step) == (1, 3)
+
+
+def test_a_leading_index_is_affine_with_step_one():
+    """The other way round: a contiguous plane, so only the base moves."""
+    t = silt.tensor(silt.float32, silt.shape(3, 4, 4))
+    sl = t[2, :, :].slice
+    assert sl.is_affine
+    assert (sl.base, sl.step) == (32, 1)
+
+
+def test_a_single_element_slice_is_affine():
+    t = silt.tensor(silt.float32, silt.shape(8, 8))
+    sl = t[3, 4].slice
+    assert sl.is_affine
+    assert sl.elem == 1
+    assert sl.base == 3 * 8 + 4
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        (slice(None), slice(1, 3), 0),  # partial interior extent
+        (slice(None, None, 2), slice(None), 2),  # strided outer dimension
+        (slice(None), slice(None), slice(1, 3)),  # multi-channel sub-block
+        (slice(None), slice(None), slice(1, 5, 2)),  # strided sub-block
+    ],
+)
+def test_slices_that_are_not_affine_say_so(spec):
+    """A false positive would silently misaddress memory rather than
+    fault, so the predicate has to be conservative."""
+    t = silt.tensor(silt.float32, silt.shape(6, 4, 5))
+    assert not t[spec].slice.is_affine
+
+
+def test_the_affine_map_reproduces_the_general_transform():
+    t = silt.tensor(silt.float32, silt.shape(6, 4, 5))
+    for k in range(5):
+        sl = t[:, :, k].slice
+        assert sl.is_affine
+        assert all(sl.transform(n) == sl.base + n * sl.step for n in range(sl.elem))
+
+
+def test_transform_stays_in_bounds_on_the_general_path():
+    t = silt.tensor(silt.float32, silt.shape(6, 4, 5))
+    sl = t[slice(None), slice(1, 3), 0].slice
+    assert not sl.is_affine
+    seen = {sl.transform(n) for n in range(sl.elem)}
+    assert len(seen) == sl.elem
+    assert all(0 <= p < sl.maxelem for p in seen)
+
+
+def test_slicing_a_dimension_clears_dense_and_reslicing_restores_nothing_stale():
+    """A slice object is reused across index() calls, so a stale cached
+    pair would survive into the next lookup."""
+    sl = silt.slice(6, 4, 5)
+    assert sl.is_dense
+
+    sl.index(2, 2, 1, 1)
+    assert sl.is_affine
+    assert (sl.base, sl.step) == (2, 5)
+
+    sl.index(1, 1, 1, 2)  # now non-affine
+    assert not sl.is_affine
+
+    sl.reset()
+    assert sl.is_dense
+    assert (sl.base, sl.step) == (0, 1)
