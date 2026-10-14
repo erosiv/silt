@@ -187,25 +187,6 @@ I find that other projects are often unnecessarily large for monolithic kernel d
 
 Besides, sometimes it's just fun to roll your own. I would rather spend more time designing and building a small library like this than fighting build errors on somebody else's code.
 
-## ToDo List
-
-Find a way to further reduce the requirement for explicit template instantiations if possible.
-
-Optional: Non-GLM Vector Types
-  The ultimate goal is to FULLY eliminate the GLM types from the dependencies,
-  because they are causing major portability issues withw windows for no benefit.
-
-Optional: Orderings
-  Introduce an ordering type that uses things like e.g. morton 
-  order to turn a linear index into a non-linear index.
-
-  Introduce an ordering type that allows for copy-free transposition
-
-Optional: Sparsity
-  Tensor Bags as more Complex Composed Maps
-  Then, a map type can compose multiple of these together into weird structures including
-  sparse structures, etc.
-
 #### Trouble-Shooting:
 
 Make sure that the cuda toolkit version and your driver version match:
