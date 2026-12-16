@@ -112,6 +112,26 @@ cmake -S . -B build
 cmake --build build
 ```
 
+### CUDA Architectures
+
+`silt` builds for `native` (detected loacl architecture) by default.
+
+For a release build, set `CUDAARCHS` to an explicit list before configuring:
+
+```bash
+CUDAARCHS="86-real;89-real;120-real;120-virtual" pip install .
+```
+
+```ps1
+$env:CUDAARCHS = "86-real;89-real;120-real;120-virtual"; pip install .
+```
+
+- Plain numbers (`86`) embeds both SASS and PTX.
+- Real tags (`86-real`) embeds SASS only.
+- Virtual tags (`86-virtual`) embeds PTX only.
+
+Note that this is inherited across submodules where `silt` is included.
+
 ### Build as a C++ Dependency
 
 Add silt as a submodule dependency to your repository:

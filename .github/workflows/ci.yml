@@ -30,6 +30,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+
+    # Hosted runners have no GPU, so the default `native` cannot resolve
+    # ("CUDA_ARCHITECTURES is set to native, but no GPU was detected").
+    # Pin the shipped release set, so CI also proves that set compiles.
+    env:
+      CUDAARCHS: "86-real;89-real;120-real;120-virtual"
     steps:
       # ext/glm is declared in .gitmodules with a git@github.com: SSH URL.
       # Runners have no SSH deploy key for it, so a plain submodule
@@ -47,8 +53,8 @@ jobs:
           python-version: "3.12"
 
       # Compile-only: no GPU is present on this runner, so the toolkit's
-      # own default version (currently 13.2.0, which supports the
-      # sm_100/sm_120 architectures listed in CMakeLists.txt) is used
+      # own default version (currently 13.2.0, which supports every
+      # architecture named in CUDAARCHS above) is used
       # rather than pinning one, so CI drifts forward with new releases
       # rather than needing a manual bump.
       - name: Install the CUDA toolkit
