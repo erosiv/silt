@@ -7,7 +7,7 @@ name = "silt-erosiv"
 dynamic = ["version"]
 description = "Simple Immediate Lightweight Tensors"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.12"
 license = "MIT"
 keywords = ["silt", "tensor", "cuda", "gpu", "erosiv"]
 # dependencies = []
@@ -31,7 +31,8 @@ Repository = "https://github.com/erosiv/silt.git"
 [tool.scikit-build]
 minimum-version = "build-system.requires"
 build-dir = "build/{wheel_tag}"
-wheel.py-api = "cp312"
+# No wheel.py-api: nanobind_add_module() is called without STABLE_ABI, so the
+# extension is version-specific and an abi3 tag would not be true.
 wheel.packages = ["python/silt"]
 
 [tool.scikit-build.metadata.version]
