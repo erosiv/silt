@@ -13,17 +13,17 @@ call that recovers the static type from the runtime tag.
 Linking against silt
 --------------------
 
-silt builds two targets. ``silt_lib`` (aliased as ``silt::silt``) is the shared
-C++/CUDA library; ``silt`` is the Python module. As a submodule consumer you
-want the former:
+silt builds the shared C++/CUDA library ``silt_lib``, aliased as ``silt::silt``,
+and -- only when silt is the top-level project -- the ``silt`` Python module. As
+a submodule consumer you get the library alone, which is the one you want:
 
 .. code::
   CMake
 
   add_subdirectory(${CMAKE_SOURCE_DIR}/ext/silt silt)
-  target_link_libraries(${TARGET_NAME} PUBLIC silt_lib)
+  target_link_libraries(${TARGET_NAME} PUBLIC silt::silt)
 
-Linking ``silt_lib`` is what makes your library interoperable with every other
+Linking ``silt::silt`` is what makes your library interoperable with every other
 library built against the same silt: a ``silt::tensor`` created by one can be
 passed to another, because both resolve the same exported symbols and the same
 polymorphic implementation pointer.
